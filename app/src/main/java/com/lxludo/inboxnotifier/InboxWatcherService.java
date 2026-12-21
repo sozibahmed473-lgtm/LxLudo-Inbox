@@ -26,7 +26,7 @@ import android.webkit.WebViewClient;
 public class InboxWatcherService extends Service {
 
     private static final String SERVICE_CHANNEL_ID = "inbox_service_channel";
-    private static final String MSG_CHANNEL_ID = "new_message_channel_v3";
+    private static final String MSG_CHANNEL_ID = "new_message_channel_v4";
     private static final int SERVICE_NOTIF_ID = 1001;
 
     private WebView bgWebView;
@@ -79,7 +79,7 @@ public class InboxWatcherService extends Service {
                     return;
                 }
                 loginAlertSent = false;
-                handler.postDelayed(() -> injectCheckScript(), 4000);
+                handler.postDelayed(() -> injectCheckScript(), 3500);
             }
         });
 
@@ -91,15 +91,38 @@ public class InboxWatcherService extends Service {
         refreshRunnable = new Runnable() {
             @Override
             public void run() {
-                if (!MainActivity.isAppInForeground && bgWebView != null) {
-                    bgWebView.onResume();
-                    bgWebView.resumeTimers();
-                    bgWebView.reload();
-                }
+                triggerBackgroundRefresh();
                 handler.postDelayed(this, 12000);
             }
         };
         handler.postDelayed(refreshRunnable, 12000);
+    }
+
+    private void triggerBackgroundRefresh() {
+        if (!MainActivity.isAppInForeground && bgWebView != null) {
+            bgWebView.onResume();
+            bgWebView.resumeTimers();
+            bgWebView.reload();
+        }
+        scheduleDozeHeartbeat();
+    }
+
+    // দীর্ঘ সময় স্লিপ বা Doze মোডে থাকলেও সিস্টেমকে সজাগ রাখার হার্টবিট
+    private void scheduleDozeHeartbeat() {
+        Intent intent = new Intent(getApplicationContext(), InboxWatcherService.class);
+        PendingIntent pi = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                ? PendingIntent.getForegroundService(getApplicationContext(), 11, intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE)
+                : PendingIntent.getService(getApplicationContext(), 11, intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
+        AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+        if (am != null) {
+            long triggerAt = SystemClock.elapsedRealtime() + 20000;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi);
+            } else {
+                am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi);
+            }
+        }
     }
 
     @Override
@@ -110,6 +133,12 @@ public class InboxWatcherService extends Service {
         } else {
             startForeground(SERVICE_NOTIF_ID, notification);
         }
+        if (!MainActivity.isAppInForeground && bgWebView != null) {
+            bgWebView.onResume();
+            bgWebView.resumeTimers();
+            bgWebView.reload();
+        }
+        scheduleDozeHeartbeat();
         return START_STICKY;
     }
 
@@ -120,59 +149,48 @@ public class InboxWatcherService extends Service {
         String js =
             "(function() {" +
             "   let bList = " + blockedJson + ";" +
-            "   let bodyTxt = document.body.innerText || '';" +
-            "   let allMatch = bodyTxt.match(/All\\s*(\\d+)/i);" +
-            "   let unreadMatch = bodyTxt.match(/Unread\\s*(\\d+)/i);" +
-            "   let awaitingMatch = bodyTxt.match(/Awaiting\\s*(\\d+)/i);" +
-            "   let counts = (allMatch ? allMatch[1] : '-') + ':' + (unreadMatch ? unreadMatch[1] : '-') + ':' + (awaitingMatch ? awaitingMatch[1] : '-');" +
             "   let items = document.querySelectorAll('div, li, a');" +
             "   let batch = [];" +
             "   let seenInLoop = new Set();" +
-            "   let hasBlockedTop = false;" +
-            "   let cardIndex = 0;" +
             "   for (let el of items) {" +
             "       let t = (el.innerText || '').trim();" +
             "       if (t.includes('ID:') && (t.includes('AI Off') || t.includes('AI On')) && t.length > 15 && t.length < 300) {" +
             "           let lower = t.toLowerCase();" +
-            "           let isBlocked = bList.some(b => b && lower.includes(b));" +
-            "           if (isBlocked) {" +
-            "               if (cardIndex === 0) hasBlockedTop = true;" +
-            "               cardIndex++;" +
-            "               continue;" +
-            "           }" +
-            "           cardIndex++;" +
+            "           if (bList.some(b => b && lower.includes(b))) continue;" +
             "           let lines = t.split('\\n').map(s => s.trim()).filter(s => s.length > 0);" +
-            "           let isFresh = lines.some(l => /^(Just now|[●•]?\\s*0m|[●•]?\\s*1m)$/i.test(l));" +
+            "           let badgeLine = lines.find(l => /^\\d{1,3}$/.test(l) && parseInt(l, 10) > 0);" +
+            "           if (!badgeLine) continue;" +
             "           let clean = lines.filter(l => " +
             "               !l.startsWith('ID:') && " +
             "               l !== 'AI Off' && " +
             "               l !== 'AI On' && " +
+            "               !/^\\d{1,3}$/.test(l) && " +
             "               !/^\\d{1,2}:\\d{2}(\\s?[AP]M)?$/i.test(l) && " +
             "               !/^[●•]?\\s*\\d+[smhd](\\s+\\d+[smhd])?$/i.test(l) && " +
             "               !/^(Just now|Yesterday)$/i.test(l) && " +
             "               l !== '●' && l !== '•'" +
             "           );" +
             "           if (clean.length >= 2) {" +
-            "               let pair = clean[0] + '|||' + clean[1] + '|||' + (isFresh ? 'NEW' : 'OLD');" +
+            "               let pair = clean[0] + '|||' + clean[1] + '|||' + badgeLine;" +
             "               if (!seenInLoop.has(pair)) {" +
             "                   seenInLoop.add(pair);" +
             "                   batch.push(pair);" +
-            "                   if (batch.length >= 10) break;" +
+            "                   if (batch.length >= 15) break;" +
             "               }" +
             "           }" +
             "       }" +
             "   }" +
-            "   AndroidBgBridge.onInboxScanned(counts, batch.join('@@@'), hasBlockedTop);" +
+            "   AndroidBgBridge.onUnreadScanned(batch.join('@@@'));" +
             "})();";
         bgWebView.evaluateJavascript(js, null);
     }
 
     public class BgBridge {
         @JavascriptInterface
-        public void onInboxScanned(String counts, String rawBatch, boolean hasBlockedTop) {
+        public void onUnreadScanned(String rawBatch) {
             if (MainActivity.isAppInForeground) return;
 
-            String[] newMsg = MainActivity.checkNewMessageBatch(InboxWatcherService.this, counts, rawBatch, hasBlockedTop);
+            String[] newMsg = MainActivity.checkUnreadBatch(InboxWatcherService.this, rawBatch);
             if (newMsg != null) {
                 handler.post(() -> showNewMessageNotification(newMsg[0], newMsg[1]));
             }
@@ -191,7 +209,7 @@ public class InboxWatcherService extends Service {
 
         return builder.setSmallIcon(android.R.drawable.ic_dialog_info)
                 .setContentTitle("Lx Ludo Inbox Active")
-                .setContentText("নতুন মেসেজের জন্য ব্যাকগ্রাউন্ডে চেক চলছে...")
+                .setContentText("আনরিড মেসেজের জন্য ব্যাকগ্রাউন্ডে চেক চলছে...")
                 .setOngoing(true)
                 .setContentIntent(pendingIntent)
                 .build();
@@ -236,7 +254,7 @@ public class InboxWatcherService extends Service {
 
             NotificationChannel msgChannel = new NotificationChannel(
                     MSG_CHANNEL_ID,
-                    "New Inbox Messages",
+                    "New Unread Messages",
                     NotificationManager.IMPORTANCE_HIGH
             );
             msgChannel.enableVibration(true);
