@@ -26,7 +26,7 @@ import android.webkit.WebViewClient;
 public class InboxWatcherService extends Service {
 
     private static final String SERVICE_CHANNEL_ID = "inbox_service_channel";
-    private static final String MSG_CHANNEL_ID = "new_message_channel_v4";
+    private static final String MSG_CHANNEL_ID = "new_message_channel_v5";
     private static final int SERVICE_NOTIF_ID = 1001;
 
     private WebView bgWebView;
@@ -107,7 +107,6 @@ public class InboxWatcherService extends Service {
         scheduleDozeHeartbeat();
     }
 
-    // দীর্ঘ সময় স্লিপ বা Doze মোডে থাকলেও সিস্টেমকে সজাগ রাখার হার্টবিট
     private void scheduleDozeHeartbeat() {
         Intent intent = new Intent(getApplicationContext(), InboxWatcherService.class);
         PendingIntent pi = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
@@ -153,8 +152,10 @@ public class InboxWatcherService extends Service {
             "   let batch = [];" +
             "   let seenInLoop = new Set();" +
             "   for (let el of items) {" +
+            "       if (el.querySelector('input')) continue;" +
             "       let t = (el.innerText || '').trim();" +
-            "       if (t.includes('ID:') && (t.includes('AI Off') || t.includes('AI On')) && t.length > 15 && t.length < 300) {" +
+            "       if (t.includes('Unread') || t.includes('Awaiting') || t.includes('Newest first') || t.includes('Name, number')) continue;" +
+            "       if (t.includes('ID:') && t.split('ID:').length === 2 && t.length > 12 && t.length < 300) {" +
             "           let lower = t.toLowerCase();" +
             "           if (bList.some(b => b && lower.includes(b))) continue;" +
             "           let lines = t.split('\\n').map(s => s.trim()).filter(s => s.length > 0);" +
