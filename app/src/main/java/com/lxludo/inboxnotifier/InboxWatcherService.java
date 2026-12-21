@@ -116,8 +116,10 @@ public class InboxWatcherService extends Service {
     private void injectCheckScript() {
         if (MainActivity.isAppInForeground) return;
 
+        String blockedJson = MainActivity.getBlockedJsonArray(this);
         String js =
             "(function() {" +
+            "   let bList = " + blockedJson + ";" +
             "   let bodyTxt = document.body.innerText || '';" +
             "   let allMatch = bodyTxt.match(/All\\s*(\\d+)/i);" +
             "   let unreadMatch = bodyTxt.match(/Unread\\s*(\\d+)/i);" +
@@ -126,9 +128,19 @@ public class InboxWatcherService extends Service {
             "   let items = document.querySelectorAll('div, li, a');" +
             "   let batch = [];" +
             "   let seenInLoop = new Set();" +
+            "   let hasBlockedTop = false;" +
+            "   let cardIndex = 0;" +
             "   for (let el of items) {" +
             "       let t = (el.innerText || '').trim();" +
             "       if (t.includes('ID:') && (t.includes('AI Off') || t.includes('AI On')) && t.length > 15 && t.length < 300) {" +
+            "           let lower = t.toLowerCase();" +
+            "           let isBlocked = bList.some(b => b && lower.includes(b));" +
+            "           if (isBlocked) {" +
+            "               if (cardIndex === 0) hasBlockedTop = true;" +
+            "               cardIndex++;" +
+            "               continue;" +
+            "           }" +
+            "           cardIndex++;" +
             "           let lines = t.split('\\n').map(s => s.trim()).filter(s => s.length > 0);" +
             "           let isFresh = lines.some(l => /^(Just now|[●•]?\\s*0m|[●•]?\\s*1m)$/i.test(l));" +
             "           let clean = lines.filter(l => " +
@@ -150,17 +162,17 @@ public class InboxWatcherService extends Service {
             "           }" +
             "       }" +
             "   }" +
-            "   AndroidBgBridge.onInboxScanned(counts, batch.join('@@@'));" +
+            "   AndroidBgBridge.onInboxScanned(counts, batch.join('@@@'), hasBlockedTop);" +
             "})();";
         bgWebView.evaluateJavascript(js, null);
     }
 
     public class BgBridge {
         @JavascriptInterface
-        public void onInboxScanned(String counts, String rawBatch) {
+        public void onInboxScanned(String counts, String rawBatch, boolean hasBlockedTop) {
             if (MainActivity.isAppInForeground) return;
 
-            String[] newMsg = MainActivity.checkNewMessageBatch(InboxWatcherService.this, counts, rawBatch);
+            String[] newMsg = MainActivity.checkNewMessageBatch(InboxWatcherService.this, counts, rawBatch, hasBlockedTop);
             if (newMsg != null) {
                 handler.post(() -> showNewMessageNotification(newMsg[0], newMsg[1]));
             }
