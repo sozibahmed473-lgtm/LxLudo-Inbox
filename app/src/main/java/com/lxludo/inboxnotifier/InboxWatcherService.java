@@ -8,7 +8,9 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
+import android.media.RingtoneManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -23,20 +25,26 @@ import android.webkit.WebViewClient;
 public class InboxWatcherService extends Service {
 
     private static final String SERVICE_CHANNEL_ID = "inbox_service_channel";
-    private static final String MSG_CHANNEL_ID = "new_message_channel";
+    private static final String MSG_CHANNEL_ID = "new_message_channel_v2";
     private static final int SERVICE_NOTIF_ID = 1001;
+    private static final String PREFS_NAME = "InboxWatcherPrefs";
 
     private WebView bgWebView;
     private Handler handler;
-    private Runnable checkRunnable;
+    private Runnable refreshRunnable;
     private PowerManager.WakeLock wakeLock;
-    private boolean isPageLoaded = false;
+    private boolean loginAlertSent = false;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
     public void onCreate() {
         super.onCreate();
         createNotificationChannels();
+
+        // ব্যাকগ্রাউন্ড WebView যেন পুরো পেজ রেন্ডার করে তার জন্য জরুরি
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            WebView.enableSlowWholeDocumentDraw();
+        }
 
         PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
         if (pm != null) {
@@ -45,10 +53,14 @@ public class InboxWatcherService extends Service {
         }
 
         bgWebView = new WebView(getApplicationContext());
+        // মোবাইল স্ক্রিনের সমান ভার্চুয়াল সাইজ সেট করা হলো যাতে চ্যাট লিস্ট লোড হয়
+        bgWebView.layout(0, 0, 1080, 1920);
+
         WebSettings settings = bgWebView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
+        settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
 
         CookieManager cookieManager = CookieManager.getInstance();
         cookieManager.setAcceptCookie(true);
@@ -59,25 +71,35 @@ public class InboxWatcherService extends Service {
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
-                isPageLoaded = true;
+                if (url != null && url.contains("login")) {
+                    if (!loginAlertSent) {
+                        loginAlertSent = true;
+                        showNewMessageNotification("লগইন প্রয়োজন", "নোটিফিকেশন পেতে অ্যাপ ওপেন করে Ubaily-তে লগইন করুন।");
+                    }
+                    return;
+                }
+                loginAlertSent = false;
+                // পেজ লোড হওয়ার ৪ সেকেন্ড পর ডাটা চেক করবে (SPA রেন্ডারিংয়ের জন্য)
+                handler.postDelayed(() -> injectCheckScript(), 4000);
             }
         });
 
+        handler = new Handler(Looper.getMainLooper());
         bgWebView.loadUrl(MainActivity.INBOX_URL);
 
-        handler = new Handler(Looper.getMainLooper());
-        checkRunnable = new Runnable() {
+        // প্রতি ১৫ সেকেন্ড পরপর ইনবক্স রিফ্রেশ করে নতুন মেসেজ চেক করবে
+        refreshRunnable = new Runnable() {
             @Override
             public void run() {
-                if (isPageLoaded && bgWebView != null) {
+                if (bgWebView != null) {
                     bgWebView.onResume();
                     bgWebView.resumeTimers();
-                    injectCheckScript();
+                    bgWebView.loadUrl(MainActivity.INBOX_URL);
                 }
-                handler.postDelayed(this, 5000);
+                handler.postDelayed(this, 15000);
             }
         };
-        handler.postDelayed(checkRunnable, 5000);
+        handler.postDelayed(refreshRunnable, 15000);
     }
 
     @Override
@@ -94,21 +116,22 @@ public class InboxWatcherService extends Service {
     private void injectCheckScript() {
         String js =
             "(function() {" +
-            "   window.lastTopSig = window.lastTopSig || '';" +
             "   let items = document.querySelectorAll('div, li, a');" +
             "   for (let el of items) {" +
-            "       let text = el.innerText || '';" +
-            "       if (text.includes('ID:') && text.length < 250) {" +
-            "           let lines = text.split('\\n').map(s => s.trim()).filter(Boolean);" +
-            "           if (lines.length >= 3) {" +
-            "               let sender = lines[0];" +
-            "               let preview = lines[2];" +
-            "               let sig = sender + '|' + preview;" +
-            "               if (window.lastTopSig !== '' && window.lastTopSig !== sig && !preview.startsWith('You:')) {" +
-            "                   AndroidBgBridge.onNewMessage(sender, preview);" +
-            "               }" +
-            "               window.lastTopSig = sig;" +
-            "               break;" +
+            "       let t = (el.innerText || '').trim();" +
+            "       if (t.includes('ID:') && t.length > 15 && t.length < 300) {" +
+            "           let lines = t.split('\\n').map(s => s.trim()).filter(s => s.length > 0);" +
+            "           let clean = lines.filter(l => " +
+            "               !l.startsWith('ID:') && " +
+            "               l !== 'AI Off' && " +
+            "               l !== 'AI On' && " +
+            "               !/^\\d{1,2}:\\d{2}(\\s?[AP]M)?$/i.test(l) && " +
+            "               !/^[●•]?\\s*\\d+[smhd](\\s+\\d+[smhd])?$/i.test(l) && " +
+            "               l !== '●' && l !== '•'" +
+            "           );" +
+            "           if (clean.length >= 2) {" +
+            "               AndroidBgBridge.onCheckResult(clean[0], clean[1], t);" +
+            "               return;" +
             "           }" +
             "       }" +
             "   }" +
@@ -118,8 +141,25 @@ public class InboxWatcherService extends Service {
 
     public class BgBridge {
         @JavascriptInterface
-        public void onNewMessage(String sender, String message) {
-            handler.post(() -> showNewMessageNotification(sender, message));
+        public void onCheckResult(String sender, String message, String rawText) {
+            SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+            String lastSig = prefs.getString("last_sig", "");
+            String currentSig = sender + "|" + message;
+
+            // প্রথমবার লোড হলে শুধু বর্তমান অবস্থা সেভ করবে
+            if (lastSig.isEmpty()) {
+                prefs.edit().putString("last_sig", currentSig).apply();
+                return;
+            }
+
+            // যদি উপরের মেসেজটি বদলায়
+            if (!currentSig.equals(lastSig)) {
+                prefs.edit().putString("last_sig", currentSig).apply();
+                // নিজের পাঠানো রিপ্লাই (You:) না হলে নোটিফিকেশন দেখাবে
+                if (!message.startsWith("You:")) {
+                    handler.post(() -> showNewMessageNotification(sender, message));
+                }
+            }
         }
     }
 
@@ -135,7 +175,7 @@ public class InboxWatcherService extends Service {
 
         return builder.setSmallIcon(android.R.drawable.ic_dialog_info)
                 .setContentTitle("Lx Ludo Inbox Active")
-                .setContentText("নতুন মেসেজের জন্য ব্যাকগ্রাউন্ডে চেক চলছে...")
+                .setContentText("প্রতি ১৫ সেকেন্ড পরপর নতুন মেসেজ চেক হচ্ছে...")
                 .setOngoing(true)
                 .setContentIntent(pendingIntent)
                 .build();
@@ -145,7 +185,7 @@ public class InboxWatcherService extends Service {
         Intent intent = new Intent(this, MainActivity.class);
         intent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent pendingIntent = PendingIntent.getActivity(
-                this, 1, intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                this, (int) System.currentTimeMillis(), intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
 
         Notification.Builder builder = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
@@ -155,6 +195,8 @@ public class InboxWatcherService extends Service {
         builder.setSmallIcon(android.R.drawable.ic_dialog_email)
                 .setContentTitle(sender)
                 .setContentText(message)
+                .setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION))
+                .setVibrate(new long[]{0, 300, 200, 300})
                 .setAutoCancel(true)
                 .setContentIntent(pendingIntent);
 
@@ -181,14 +223,15 @@ public class InboxWatcherService extends Service {
                     "New Inbox Messages",
                     NotificationManager.IMPORTANCE_HIGH
             );
+            msgChannel.enableVibration(true);
             manager.createNotificationChannel(msgChannel);
         }
     }
 
     @Override
     public void onDestroy() {
-        if (handler != null && checkRunnable != null) {
-            handler.removeCallbacks(checkRunnable);
+        if (handler != null && refreshRunnable != null) {
+            handler.removeCallbacks(refreshRunnable);
         }
         if (bgWebView != null) {
             bgWebView.destroy();
