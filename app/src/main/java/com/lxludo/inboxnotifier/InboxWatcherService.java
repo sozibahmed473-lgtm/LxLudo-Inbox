@@ -1,6 +1,7 @@
 package com.lxludo.inboxnotifier;
 
 import android.annotation.SuppressLint;
+import android.app.AlarmManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -15,6 +16,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
@@ -24,7 +26,7 @@ import android.webkit.WebViewClient;
 public class InboxWatcherService extends Service {
 
     private static final String SERVICE_CHANNEL_ID = "inbox_service_channel";
-    private static final String MSG_CHANNEL_ID = "new_message_channel_v2";
+    private static final String MSG_CHANNEL_ID = "new_message_channel_v3";
     private static final int SERVICE_NOTIF_ID = 1001;
 
     private WebView bgWebView;
@@ -89,16 +91,15 @@ public class InboxWatcherService extends Service {
         refreshRunnable = new Runnable() {
             @Override
             public void run() {
-                // আপনি অ্যাপের ভেতরে থাকলে ব্যাকগ্রাউন্ড সার্ভিস রিলোড করবে না
                 if (!MainActivity.isAppInForeground && bgWebView != null) {
                     bgWebView.onResume();
                     bgWebView.resumeTimers();
-                    bgWebView.loadUrl(MainActivity.INBOX_URL);
+                    bgWebView.reload();
                 }
-                handler.postDelayed(this, 15000);
+                handler.postDelayed(this, 12000);
             }
         };
-        handler.postDelayed(refreshRunnable, 15000);
+        handler.postDelayed(refreshRunnable, 12000);
     }
 
     @Override
@@ -117,6 +118,11 @@ public class InboxWatcherService extends Service {
 
         String js =
             "(function() {" +
+            "   let bodyTxt = document.body.innerText || '';" +
+            "   let allMatch = bodyTxt.match(/All\\s*(\\d+)/i);" +
+            "   let unreadMatch = bodyTxt.match(/Unread\\s*(\\d+)/i);" +
+            "   let awaitingMatch = bodyTxt.match(/Awaiting\\s*(\\d+)/i);" +
+            "   let counts = (allMatch ? allMatch[1] : '-') + ':' + (unreadMatch ? unreadMatch[1] : '-') + ':' + (awaitingMatch ? awaitingMatch[1] : '-');" +
             "   let items = document.querySelectorAll('div, li, a');" +
             "   let batch = [];" +
             "   let seenInLoop = new Set();" +
@@ -124,16 +130,18 @@ public class InboxWatcherService extends Service {
             "       let t = (el.innerText || '').trim();" +
             "       if (t.includes('ID:') && (t.includes('AI Off') || t.includes('AI On')) && t.length > 15 && t.length < 300) {" +
             "           let lines = t.split('\\n').map(s => s.trim()).filter(s => s.length > 0);" +
+            "           let isFresh = lines.some(l => /^(Just now|[●•]?\\s*0m|[●•]?\\s*1m)$/i.test(l));" +
             "           let clean = lines.filter(l => " +
             "               !l.startsWith('ID:') && " +
             "               l !== 'AI Off' && " +
             "               l !== 'AI On' && " +
             "               !/^\\d{1,2}:\\d{2}(\\s?[AP]M)?$/i.test(l) && " +
             "               !/^[●•]?\\s*\\d+[smhd](\\s+\\d+[smhd])?$/i.test(l) && " +
+            "               !/^(Just now|Yesterday)$/i.test(l) && " +
             "               l !== '●' && l !== '•'" +
             "           );" +
             "           if (clean.length >= 2) {" +
-            "               let pair = clean[0] + '|||' + clean[1];" +
+            "               let pair = clean[0] + '|||' + clean[1] + '|||' + (isFresh ? 'NEW' : 'OLD');" +
             "               if (!seenInLoop.has(pair)) {" +
             "                   seenInLoop.add(pair);" +
             "                   batch.push(pair);" +
@@ -142,19 +150,17 @@ public class InboxWatcherService extends Service {
             "           }" +
             "       }" +
             "   }" +
-            "   if (batch.length > 0) {" +
-            "       AndroidBgBridge.onInboxScanned(batch.join('@@@'));" +
-            "   }" +
+            "   AndroidBgBridge.onInboxScanned(counts, batch.join('@@@'));" +
             "})();";
         bgWebView.evaluateJavascript(js, null);
     }
 
     public class BgBridge {
         @JavascriptInterface
-        public void onInboxScanned(String rawBatch) {
+        public void onInboxScanned(String counts, String rawBatch) {
             if (MainActivity.isAppInForeground) return;
 
-            String[] newMsg = MainActivity.checkNewMessageBatch(InboxWatcherService.this, rawBatch);
+            String[] newMsg = MainActivity.checkNewMessageBatch(InboxWatcherService.this, counts, rawBatch);
             if (newMsg != null) {
                 handler.post(() -> showNewMessageNotification(newMsg[0], newMsg[1]));
             }
@@ -224,6 +230,20 @@ public class InboxWatcherService extends Service {
             msgChannel.enableVibration(true);
             manager.createNotificationChannel(msgChannel);
         }
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        Intent restartIntent = new Intent(getApplicationContext(), InboxWatcherService.class);
+        PendingIntent pendingIntent = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                ? PendingIntent.getForegroundService(getApplicationContext(), 1, restartIntent, PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_IMMUTABLE)
+                : PendingIntent.getService(getApplicationContext(), 1, restartIntent, PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_IMMUTABLE);
+
+        AlarmManager alarmManager = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+        if (alarmManager != null) {
+            alarmManager.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + 2000, pendingIntent);
+        }
+        super.onTaskRemoved(rootIntent);
     }
 
     @Override
