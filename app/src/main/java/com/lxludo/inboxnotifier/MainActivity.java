@@ -131,7 +131,6 @@ public class MainActivity extends AppCompatActivity {
         webView.loadUrl(INBOX_URL);
     }
 
-    // আঙুল দিয়ে টেনে সরানো যায় এমন ড্র্যাগেবল বাটন সেটআপ
     @SuppressLint("ClickableViewAccessibility")
     private void setupDraggableBlockButton(Button btn) {
         btn.setOnTouchListener(new View.OnTouchListener() {
@@ -297,8 +296,18 @@ public class MainActivity extends AppCompatActivity {
             "       let bList = window.appBlockedList || [];" +
             "       let items = document.querySelectorAll('div, li, a');" +
             "       for (let el of items) {" +
+            "           let h = el.offsetHeight;" +
+            "           if (h < 45 || h > 145) continue;" +
+            "           if (el.querySelector('input')) continue;" +
             "           let t = (el.innerText || '').trim();" +
-            "           if (t.includes('ID:') && (t.includes('AI Off') || t.includes('AI On')) && t.length > 15 && t.length < 300) {" +
+            "           if (t.includes('Unread') || t.includes('Awaiting') || t.includes('Newest first') || t.includes('Name, number')) continue;" +
+            "           if (t.includes('ID:') && t.split('ID:').length === 2 && (t.includes('AI Off') || t.includes('AI On')) && t.length > 15 && t.length < 260) {" +
+            "               let hasChildCard = Array.from(el.querySelectorAll('div, li, a')).some(c => {" +
+            "                   let ch = c.offsetHeight;" +
+            "                   let ct = (c.innerText || '').trim();" +
+            "                   return ch >= 45 && ch <= 145 && ct.includes('ID:') && (ct.includes('AI Off') || ct.includes('AI On'));" +
+            "               });" +
+            "               if (hasChildCard) continue;" +
             "               let lower = t.toLowerCase();" +
             "               let isBlocked = bList.some(b => b && lower.includes(b));" +
             "               if (isBlocked) {" +
@@ -328,7 +337,7 @@ public class MainActivity extends AppCompatActivity {
             "       let seenInLoop = new Set();" +
             "       for (let el of items) {" +
             "           let t = (el.innerText || '').trim();" +
-            "           if (t.includes('ID:') && (t.includes('AI Off') || t.includes('AI On')) && t.length > 15 && t.length < 300) {" +
+            "           if (t.includes('ID:') && t.split('ID:').length === 2 && (t.includes('AI Off') || t.includes('AI On')) && t.length > 15 && t.length < 300) {" +
             "               let lower = t.toLowerCase();" +
             "               if (bList.some(b => b && lower.includes(b))) continue;" +
             "               let lines = t.split('\\n').map(s => s.trim()).filter(s => s.length > 0);" +
@@ -361,7 +370,6 @@ public class MainActivity extends AppCompatActivity {
         webView.evaluateJavascript(js, null);
     }
 
-    // শুধুমাত্র নীল ব্যাজযুক্ত আনরিড মেসেজের জন্য একবারই নোটিফিকেশন অনুমোদন করবে
     public static synchronized String[] checkUnreadBatch(Context context, String rawBatch) {
         SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         boolean wasInitialized = prefs.getBoolean("unread_initialized", false);
