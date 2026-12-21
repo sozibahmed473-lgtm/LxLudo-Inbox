@@ -83,7 +83,7 @@ public class MainActivity extends AppCompatActivity {
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 String url = request.getUrl().toString();
                 if (url.contains("ubaily.com")) {
-                    return false; // অ্যাপের ভেতরেই লোড হবে
+                    return false;
                 }
                 Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
                 startActivity(intent);
@@ -94,11 +94,20 @@ public class MainActivity extends AppCompatActivity {
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
                 cookieManager.flush();
-                startWatcherService();
+                if (!url.contains("login")) {
+                    startWatcherService();
+                }
             }
         });
 
         webView.loadUrl(INBOX_URL);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        CookieManager.getInstance().flush();
+        startWatcherService();
     }
 
     private void startWatcherService() {
