@@ -13,6 +13,8 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.text.InputType;
+import android.view.MotionEvent;
+import android.view.View;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
@@ -38,7 +40,7 @@ import org.json.JSONArray;
 public class MainActivity extends AppCompatActivity {
 
     public static final String INBOX_URL = "https://inbox.ubaily.com/store/lx-ludo";
-    public static final String PREFS_NAME = "InboxWatcherPrefs_v3";
+    public static final String PREFS_NAME = "InboxWatcherPrefs_v4";
     public static boolean isAppInForeground = false;
 
     private WebView webView;
@@ -58,7 +60,7 @@ public class MainActivity extends AppCompatActivity {
                 filePathCallback = null;
             });
 
-    @SuppressLint("SetJavaScriptEnabled")
+    @SuppressLint({"SetJavaScriptEnabled", "ClickableViewAccessibility"})
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -67,7 +69,7 @@ public class MainActivity extends AppCompatActivity {
         requestNotificationPermission();
 
         Button btnBlockManager = findViewById(R.id.btnBlockManager);
-        btnBlockManager.setOnClickListener(v -> showBlockManagerDialog());
+        setupDraggableBlockButton(btnBlockManager);
 
         webView = findViewById(R.id.webView);
         WebSettings settings = webView.getSettings();
@@ -129,7 +131,55 @@ public class MainActivity extends AppCompatActivity {
         webView.loadUrl(INBOX_URL);
     }
 
-    // ব্লক করা নাম বা ID-র তালিকা পড়া
+    // আঙুল দিয়ে টেনে সরানো যায় এমন ড্র্যাগেবল বাটন সেটআপ
+    @SuppressLint("ClickableViewAccessibility")
+    private void setupDraggableBlockButton(Button btn) {
+        btn.setOnTouchListener(new View.OnTouchListener() {
+            private float dX, dY;
+            private float startRawX, startRawY;
+            private boolean isDragging = false;
+
+            @Override
+            public boolean onTouch(View view, MotionEvent event) {
+                switch (event.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        dX = view.getX() - event.getRawX();
+                        dY = view.getY() - event.getRawY();
+                        startRawX = event.getRawX();
+                        startRawY = event.getRawY();
+                        isDragging = false;
+                        return true;
+
+                    case MotionEvent.ACTION_MOVE:
+                        float moveX = Math.abs(event.getRawX() - startRawX);
+                        float moveY = Math.abs(event.getRawY() - startRawY);
+                        if (moveX > 12 || moveY > 12) {
+                            isDragging = true;
+                        }
+                        if (isDragging) {
+                            View parent = (View) view.getParent();
+                            float newX = event.getRawX() + dX;
+                            float newY = event.getRawY() + dY;
+                            newX = Math.max(0, Math.min(newX, parent.getWidth() - view.getWidth()));
+                            newY = Math.max(0, Math.min(newY, parent.getHeight() - view.getHeight()));
+                            view.setX(newX);
+                            view.setY(newY);
+                        }
+                        return true;
+
+                    case MotionEvent.ACTION_UP:
+                        if (!isDragging) {
+                            showBlockManagerDialog();
+                        }
+                        return true;
+
+                    default:
+                        return false;
+                }
+            }
+        });
+    }
+
     public static List<String> getBlockedList(Context context) {
         SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         String raw = prefs.getString("blocked_users", "");
@@ -172,7 +222,6 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    // ব্লক ও আনব্লক করার পপ-আপ ডায়ালগ
     private void showBlockManagerDialog() {
         List<String> blockedList = getBlockedList(this);
 
@@ -270,64 +319,53 @@ public class MainActivity extends AppCompatActivity {
             "   }" +
             "   if (window.fgWatcherStarted) return;" +
             "   window.fgWatcherStarted = true;" +
-            "   function scanInbox() {" +
+            "   function scanUnreadOnly() {" +
             "       hideTopBars();" +
             "       window.applyBlockFilter();" +
             "       let bList = window.appBlockedList || [];" +
-            "       let bodyTxt = document.body.innerText || '';" +
-            "       let allMatch = bodyTxt.match(/All\\s*(\\d+)/i);" +
-            "       let unreadMatch = bodyTxt.match(/Unread\\s*(\\d+)/i);" +
-            "       let awaitingMatch = bodyTxt.match(/Awaiting\\s*(\\d+)/i);" +
-            "       let counts = (allMatch ? allMatch[1] : '-') + ':' + (unreadMatch ? unreadMatch[1] : '-') + ':' + (awaitingMatch ? awaitingMatch[1] : '-');" +
             "       let items = document.querySelectorAll('div, li, a');" +
             "       let batch = [];" +
             "       let seenInLoop = new Set();" +
-            "       let hasBlockedTop = false;" +
-            "       let cardIndex = 0;" +
             "       for (let el of items) {" +
             "           let t = (el.innerText || '').trim();" +
             "           if (t.includes('ID:') && (t.includes('AI Off') || t.includes('AI On')) && t.length > 15 && t.length < 300) {" +
             "               let lower = t.toLowerCase();" +
-            "               let isBlocked = bList.some(b => b && lower.includes(b));" +
-            "               if (isBlocked) {" +
-            "                   if (cardIndex === 0) hasBlockedTop = true;" +
-            "                   cardIndex++;" +
-            "                   continue;" +
-            "               }" +
-            "               cardIndex++;" +
+            "               if (bList.some(b => b && lower.includes(b))) continue;" +
             "               let lines = t.split('\\n').map(s => s.trim()).filter(s => s.length > 0);" +
-            "               let isFresh = lines.some(l => /^(Just now|[●•]?\\s*0m|[●•]?\\s*1m)$/i.test(l));" +
+            "               let badgeLine = lines.find(l => /^\\d{1,3}$/.test(l) && parseInt(l, 10) > 0);" +
+            "               if (!badgeLine) continue;" +
             "               let clean = lines.filter(l => " +
             "                   !l.startsWith('ID:') && " +
             "                   l !== 'AI Off' && " +
             "                   l !== 'AI On' && " +
+            "                   !/^\\d{1,3}$/.test(l) && " +
             "                   !/^\\d{1,2}:\\d{2}(\\s?[AP]M)?$/i.test(l) && " +
             "                   !/^[●•]?\\s*\\d+[smhd](\\s+\\d+[smhd])?$/i.test(l) && " +
             "                   !/^(Just now|Yesterday)$/i.test(l) && " +
             "                   l !== '●' && l !== '•'" +
             "               );" +
             "               if (clean.length >= 2) {" +
-            "                   let pair = clean[0] + '|||' + clean[1] + '|||' + (isFresh ? 'NEW' : 'OLD');" +
+            "                   let pair = clean[0] + '|||' + clean[1] + '|||' + badgeLine;" +
             "                   if (!seenInLoop.has(pair)) {" +
             "                       seenInLoop.add(pair);" +
             "                       batch.push(pair);" +
-            "                       if (batch.length >= 10) break;" +
+            "                       if (batch.length >= 15) break;" +
             "                   }" +
             "               }" +
             "           }" +
             "       }" +
-            "       AndroidFgBridge.onInboxScanned(counts, batch.join('@@@'), hasBlockedTop);" +
+            "       AndroidFgBridge.onUnreadScanned(batch.join('@@@'));" +
             "   }" +
-            "   setInterval(scanInbox, 1500);" +
+            "   setInterval(scanUnreadOnly, 1500);" +
             "})();";
         webView.evaluateJavascript(js, null);
     }
 
-    public static synchronized String[] checkNewMessageBatch(Context context, String counts, String rawBatch, boolean hasBlockedTop) {
+    // শুধুমাত্র নীল ব্যাজযুক্ত আনরিড মেসেজের জন্য একবারই নোটিফিকেশন অনুমোদন করবে
+    public static synchronized String[] checkUnreadBatch(Context context, String rawBatch) {
         SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        boolean wasInitialized = prefs.getBoolean("history_initialized", false);
-        String historyStr = prefs.getString("seen_history", "");
-        String lastCounts = prefs.getString("last_counts", "");
+        boolean wasInitialized = prefs.getBoolean("unread_initialized", false);
+        String historyStr = prefs.getString("notified_unread_sigs", "");
         List<String> blockedList = getBlockedList(context);
 
         List<String> history = new ArrayList<>();
@@ -335,21 +373,20 @@ public class MainActivity extends AppCompatActivity {
             history.addAll(Arrays.asList(historyStr.split(";;;")));
         }
 
-        String[] newMsgResult = null;
+        String[] newUnreadResult = null;
         boolean changed = false;
 
         if (rawBatch != null && !rawBatch.isEmpty()) {
             String[] pairs = rawBatch.split("@@@");
             for (String pair : pairs) {
                 String[] parts = pair.split("\\|\\|\\|", 3);
-                if (parts.length < 2) continue;
+                if (parts.length < 3) continue;
 
                 String sender = parts[0].trim();
                 String message = parts[1].trim();
-                String freshness = parts.length == 3 ? parts[2].trim() : "OLD";
-                if (sender.isEmpty() || message.isEmpty()) continue;
+                String badgeCount = parts[2].trim();
+                if (sender.isEmpty() || message.isEmpty() || badgeCount.isEmpty()) continue;
 
-                // ব্লক লিস্টে থাকলে মেসেজটি উপেক্ষা করবে
                 boolean isSenderBlocked = false;
                 for (String b : blockedList) {
                     if (sender.toLowerCase().contains(b.toLowerCase())) {
@@ -359,45 +396,20 @@ public class MainActivity extends AppCompatActivity {
                 }
                 if (isSenderBlocked) continue;
 
-                String sig = sender + "|" + message;
+                String sig = sender + "|" + message + "|" + badgeCount;
                 if (!history.contains(sig)) {
                     history.add(0, sig);
                     changed = true;
-                    if (wasInitialized && newMsgResult == null && !message.startsWith("You:")) {
-                        newMsgResult = new String[]{sender, message};
-                    }
-                } else if (wasInitialized && freshness.equals("NEW") && !message.startsWith("You:")) {
-                    long lastFreshTime = prefs.getLong("fresh_" + sig.hashCode(), 0);
-                    if (System.currentTimeMillis() - lastFreshTime > 75000) {
-                        prefs.edit().putLong("fresh_" + sig.hashCode(), System.currentTimeMillis()).apply();
-                        if (newMsgResult == null) {
-                            newMsgResult = new String[]{sender, message};
-                        }
+                    if (wasInitialized && newUnreadResult == null && !message.startsWith("You:")) {
+                        newUnreadResult = new String[]{sender, message};
                     }
                 }
             }
         }
 
-        if (counts != null && !counts.isEmpty() && !counts.equals("-:-:-")) {
-            if (!hasBlockedTop && !lastCounts.isEmpty() && !lastCounts.equals(counts) && wasInitialized) {
-                String[] oldC = lastCounts.split(":");
-                String[] newC = counts.split(":");
-                if (oldC.length == 3 && newC.length == 3) {
-                    int oldAll = parseSafeInt(oldC[0]);
-                    int newAll = parseSafeInt(newC[0]);
-                    int oldUnread = parseSafeInt(oldC[1]);
-                    int newUnread = parseSafeInt(newC[1]);
-                    if ((newAll > oldAll || newUnread > oldUnread) && newMsgResult == null) {
-                        newMsgResult = new String[]{"Lx Ludo Inbox", "নতুন মেসেজ এসেছে"};
-                    }
-                }
-            }
-            prefs.edit().putString("last_counts", counts).apply();
-        }
-
-        if (changed || (!wasInitialized && rawBatch != null && !rawBatch.isEmpty())) {
-            if (history.size() > 80) {
-                history = new ArrayList<>(history.subList(0, 80));
+        if (changed || !wasInitialized) {
+            if (history.size() > 150) {
+                history = new ArrayList<>(history.subList(0, 150));
             }
             StringBuilder sb = new StringBuilder();
             for (int i = 0; i < history.size(); i++) {
@@ -405,26 +417,18 @@ public class MainActivity extends AppCompatActivity {
                 sb.append(history.get(i));
             }
             prefs.edit()
-                 .putString("seen_history", sb.toString())
-                 .putBoolean("history_initialized", true)
+                 .putString("notified_unread_sigs", sb.toString())
+                 .putBoolean("unread_initialized", true)
                  .apply();
         }
 
-        return newMsgResult;
-    }
-
-    private static int parseSafeInt(String s) {
-        try {
-            return Integer.parseInt(s.trim());
-        } catch (Exception e) {
-            return -1;
-        }
+        return newUnreadResult;
     }
 
     public class ForegroundBridge {
         @JavascriptInterface
-        public void onInboxScanned(String counts, String rawBatch, boolean hasBlockedTop) {
-            String[] newMsg = checkNewMessageBatch(MainActivity.this, counts, rawBatch, hasBlockedTop);
+        public void onUnreadScanned(String rawBatch) {
+            String[] newMsg = checkUnreadBatch(MainActivity.this, rawBatch);
             if (newMsg != null) {
                 runOnUiThread(() -> playNotificationSound());
             }
