@@ -40,7 +40,7 @@ import org.json.JSONArray;
 public class MainActivity extends AppCompatActivity {
 
     public static final String INBOX_URL = "https://inbox.ubaily.com/store/lx-ludo";
-    public static final String PREFS_NAME = "InboxWatcherPrefs_v4";
+    public static final String PREFS_NAME = "InboxWatcherPrefs_v5";
     public static boolean isAppInForeground = false;
 
     private WebView webView;
@@ -229,7 +229,7 @@ public class MainActivity extends AppCompatActivity {
         layout.setPadding(48, 32, 48, 16);
 
         TextView hint = new TextView(this);
-        hint.setText("যাকে ব্লক করতে চান তার নাম অথবা ID নাম্বার লিখুন (যেমন: 8801354969666):");
+        hint.setText("যাকে ব্লক করতে চান তার নাম অথবা ID নাম্বার লিখুন (যেমন: 8801606357227):");
         hint.setTextSize(13f);
         layout.addView(hint);
 
@@ -311,19 +311,61 @@ public class MainActivity extends AppCompatActivity {
             "       }" +
             "       return best;" +
             "   }" +
+            "   function adjustUnreadCounters(hiddenUnreadChats) {" +
+            "       let leaves = document.querySelectorAll('span, div, p, button, a');" +
+            "       for (let el of leaves) {" +
+            "           if (el.children.length > 0) continue;" +
+            "           let raw = (el.textContent || '').trim();" +
+            "           if (!raw) continue;" +
+            "           if (raw !== el.dataset.appSet) {" +
+            "               if (/^Unread\\s+\\d+$/i.test(raw) || /^\\d+\\s+chats?$/i.test(raw)) {" +
+            "                   el.dataset.siteOrig = raw;" +
+            "               }" +
+            "           }" +
+            "           let orig = el.dataset.siteOrig;" +
+            "           if (!orig) continue;" +
+            "           let mUnread = orig.match(/^Unread\\s+(\\d+)$/i);" +
+            "           if (mUnread) {" +
+            "               let rem = Math.max(0, parseInt(mUnread[1], 10) - hiddenUnreadChats);" +
+            "               let next = rem > 0 ? ('Unread ' + rem) : 'Unread';" +
+            "               if (raw !== next) {" +
+            "                   el.dataset.appSet = next;" +
+            "                   el.textContent = next;" +
+            "               }" +
+            "               continue;" +
+            "           }" +
+            "           let mChat = orig.match(/^(\\d+)\\s+chats?$/i);" +
+            "           if (mChat) {" +
+            "               let rem = Math.max(0, parseInt(mChat[1], 10) - hiddenUnreadChats);" +
+            "               let next = rem === 1 ? '1 chat' : (rem + ' chats');" +
+            "               if (raw !== next) {" +
+            "                   el.dataset.appSet = next;" +
+            "                   el.textContent = next;" +
+            "               }" +
+            "           }" +
+            "       }" +
+            "   }" +
             "   window.applyBlockFilter = function() {" +
             "       let bList = window.appBlockedList || [];" +
             "       let items = document.querySelectorAll('div, li, a');" +
+            "       let processedRows = new Set();" +
+            "       let hiddenUnreadChats = 0;" +
             "       for (let el of items) {" +
             "           if (el.querySelector('input')) continue;" +
             "           let t = (el.innerText || '').trim();" +
             "           if (t.includes('Unread') || t.includes('Awaiting') || t.includes('Newest first') || t.includes('Name, number')) continue;" +
-            "           if (t.includes('ID:') && t.split('ID:').length === 2 && (t.includes('AI Off') || t.includes('AI On')) && t.length > 15 && t.length < 260) {" +
+            "           if (t.includes('ID:') && t.split('ID:').length === 2 && t.length > 12 && t.length < 260) {" +
             "               let row = getFullChatRow(el);" +
+            "               if (processedRows.has(row)) continue;" +
+            "               processedRows.add(row);" +
             "               if (row.offsetHeight > 155) continue;" +
-            "               let lower = (row.innerText || t).toLowerCase();" +
+            "               let rowText = (row.innerText || t).trim();" +
+            "               let lower = rowText.toLowerCase();" +
             "               let isBlocked = bList.some(b => b && lower.includes(b));" +
             "               if (isBlocked) {" +
+            "                   let lines = rowText.split('\\n').map(s => s.trim()).filter(s => s.length > 0);" +
+            "                   let hasBadge = lines.some(l => /^\\d{1,3}$/.test(l) && parseInt(l, 10) > 0);" +
+            "                   if (hasBadge) hiddenUnreadChats++;" +
             "                   row.style.setProperty('display', 'none', 'important');" +
             "                   row.dataset.blockedChat = 'true';" +
             "               } else if (row.dataset.blockedChat === 'true') {" +
@@ -332,12 +374,13 @@ public class MainActivity extends AppCompatActivity {
             "               }" +
             "           }" +
             "       }" +
+            "       adjustUnreadCounters(hiddenUnreadChats);" +
             "   };" +
             "   hideTopBars();" +
             "   window.applyBlockFilter();" +
             "   if (!window.barObserver) {" +
             "       window.barObserver = new MutationObserver(function() { hideTopBars(); window.applyBlockFilter(); });" +
-            "       window.barObserver.observe(document.body, { childList: true, subtree: true });" +
+            "       window.barObserver.observe(document.body, { childList: true, subtree: true, characterData: true });" +
             "   }" +
             "   if (window.fgWatcherStarted) return;" +
             "   window.fgWatcherStarted = true;" +
@@ -349,8 +392,10 @@ public class MainActivity extends AppCompatActivity {
             "       let batch = [];" +
             "       let seenInLoop = new Set();" +
             "       for (let el of items) {" +
+            "           if (el.querySelector('input')) continue;" +
             "           let t = (el.innerText || '').trim();" +
-            "           if (t.includes('ID:') && t.split('ID:').length === 2 && (t.includes('AI Off') || t.includes('AI On')) && t.length > 15 && t.length < 300) {" +
+            "           if (t.includes('Unread') || t.includes('Awaiting') || t.includes('Newest first') || t.includes('Name, number')) continue;" +
+            "           if (t.includes('ID:') && t.split('ID:').length === 2 && t.length > 12 && t.length < 300) {" +
             "               let lower = t.toLowerCase();" +
             "               if (bList.some(b => b && lower.includes(b))) continue;" +
             "               let lines = t.split('\\n').map(s => s.trim()).filter(s => s.length > 0);" +
