@@ -292,30 +292,43 @@ public class MainActivity extends AppCompatActivity {
             "           }" +
             "       }" +
             "   }" +
+            "   function getFullChatRow(el) {" +
+            "       let curr = el;" +
+            "       let best = el;" +
+            "       for (let i = 0; i < 4; i++) {" +
+            "           let p = curr.parentElement;" +
+            "           if (!p || p === document.body) break;" +
+            "           let pt = (p.innerText || '').trim();" +
+            "           let ph = p.offsetHeight;" +
+            "           let pw = p.offsetWidth;" +
+            "           if (ph > 0 && ph <= 155 && pw >= 260 && pt.split('ID:').length === 2 && " +
+            "               !pt.includes('Unread') && !pt.includes('Newest first') && !pt.includes('Name, number') && !p.querySelector('input')) {" +
+            "               best = p;" +
+            "               curr = p;" +
+            "           } else {" +
+            "               break;" +
+            "           }" +
+            "       }" +
+            "       return best;" +
+            "   }" +
             "   window.applyBlockFilter = function() {" +
             "       let bList = window.appBlockedList || [];" +
             "       let items = document.querySelectorAll('div, li, a');" +
             "       for (let el of items) {" +
-            "           let h = el.offsetHeight;" +
-            "           if (h < 45 || h > 145) continue;" +
             "           if (el.querySelector('input')) continue;" +
             "           let t = (el.innerText || '').trim();" +
             "           if (t.includes('Unread') || t.includes('Awaiting') || t.includes('Newest first') || t.includes('Name, number')) continue;" +
             "           if (t.includes('ID:') && t.split('ID:').length === 2 && (t.includes('AI Off') || t.includes('AI On')) && t.length > 15 && t.length < 260) {" +
-            "               let hasChildCard = Array.from(el.querySelectorAll('div, li, a')).some(c => {" +
-            "                   let ch = c.offsetHeight;" +
-            "                   let ct = (c.innerText || '').trim();" +
-            "                   return ch >= 45 && ch <= 145 && ct.includes('ID:') && (ct.includes('AI Off') || ct.includes('AI On'));" +
-            "               });" +
-            "               if (hasChildCard) continue;" +
-            "               let lower = t.toLowerCase();" +
+            "               let row = getFullChatRow(el);" +
+            "               if (row.offsetHeight > 155) continue;" +
+            "               let lower = (row.innerText || t).toLowerCase();" +
             "               let isBlocked = bList.some(b => b && lower.includes(b));" +
             "               if (isBlocked) {" +
-            "                   el.style.setProperty('display', 'none', 'important');" +
-            "                   el.dataset.blockedChat = 'true';" +
-            "               } else if (el.dataset.blockedChat === 'true') {" +
-            "                   el.style.removeProperty('display');" +
-            "                   delete el.dataset.blockedChat;" +
+            "                   row.style.setProperty('display', 'none', 'important');" +
+            "                   row.dataset.blockedChat = 'true';" +
+            "               } else if (row.dataset.blockedChat === 'true') {" +
+            "                   row.style.removeProperty('display');" +
+            "                   delete row.dataset.blockedChat;" +
             "               }" +
             "           }" +
             "       }" +
