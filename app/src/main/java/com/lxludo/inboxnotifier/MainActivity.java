@@ -3,14 +3,10 @@ package com.lxludo.inboxnotifier;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
-import android.app.Notification;
-import android.app.NotificationChannel;
-import android.app.NotificationManager;
-import android.app.PendingIntent;
-import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.media.Ringtone;
 import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
@@ -30,7 +26,6 @@ import androidx.appcompat.app.AppCompatActivity;
 public class MainActivity extends AppCompatActivity {
 
     public static final String INBOX_URL = "https://inbox.ubaily.com/store/lx-ludo";
-    private static final String MSG_CHANNEL_ID = "new_message_channel_v2";
     private static final String PREFS_NAME = "InboxWatcherPrefs";
 
     private WebView webView;
@@ -57,7 +52,6 @@ public class MainActivity extends AppCompatActivity {
         setContentView(R.layout.activity_main);
 
         requestNotificationPermission();
-        createNotificationChannel();
 
         webView = findViewById(R.id.webView);
         WebSettings settings = webView.getSettings();
@@ -72,7 +66,6 @@ public class MainActivity extends AppCompatActivity {
         cookieManager.setAcceptCookie(true);
         cookieManager.setAcceptThirdPartyCookies(webView, true);
 
-        // অ্যাপের ভেতরে থাকা অবস্থায় তাৎক্ষণিক নোটিফিকেশন দেওয়ার ব্রিজ
         webView.addJavascriptInterface(new ForegroundBridge(), "AndroidFgBridge");
 
         webView.setWebChromeClient(new WebChromeClient() {
@@ -119,7 +112,6 @@ public class MainActivity extends AppCompatActivity {
         webView.loadUrl(INBOX_URL);
     }
 
-    // অ্যাপের ভেতরে থাকাকালীন প্রতি ১ সেকেন্ড পরপর লাইভ স্ক্রিন চেক করবে (পেজ রিলোড ছাড়াই)
     private void injectLiveWatcher() {
         String js =
             "(function() {" +
@@ -166,49 +158,22 @@ public class MainActivity extends AppCompatActivity {
             if (!currentSig.equals(lastSig)) {
                 prefs.edit().putString("last_sig", currentSig).apply();
                 if (!message.startsWith("You:")) {
-                    runOnUiThread(() -> showInstantNotification(sender, message));
+                    runOnUiThread(() -> playNotificationSound());
                 }
             }
         }
     }
 
-    private void showInstantNotification(String sender, String message) {
-        Intent intent = new Intent(this, MainActivity.class);
-        intent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        PendingIntent pendingIntent = PendingIntent.getActivity(
-                this, (int) System.currentTimeMillis(), intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
-        );
-
-        Notification.Builder builder = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
-                ? new Notification.Builder(this, MSG_CHANNEL_ID)
-                : new Notification.Builder(this);
-
-        builder.setSmallIcon(android.R.drawable.ic_dialog_email)
-                .setContentTitle(sender)
-                .setContentText(message)
-                .setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION))
-                .setVibrate(new long[]{0, 300, 200, 300})
-                .setAutoCancel(true)
-                .setContentIntent(pendingIntent);
-
-        NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-        if (manager != null) {
-            manager.notify((int) System.currentTimeMillis(), builder.build());
-        }
-    }
-
-    private void createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationManager manager = getSystemService(NotificationManager.class);
-            if (manager == null) return;
-
-            NotificationChannel msgChannel = new NotificationChannel(
-                    MSG_CHANNEL_ID,
-                    "New Inbox Messages",
-                    NotificationManager.IMPORTANCE_HIGH
-            );
-            msgChannel.enableVibration(true);
-            manager.createNotificationChannel(msgChannel);
+    // পপ-আপ ব্যানার ছাড়াই শুধু ফোনের ডিফল্ট নোটিফিকেশন সাউন্ড বাজাবে
+    private void playNotificationSound() {
+        try {
+            Uri notificationUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+            Ringtone ringtone = RingtoneManager.getRingtone(getApplicationContext(), notificationUri);
+            if (ringtone != null) {
+                ringtone.play();
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
         }
     }
 
